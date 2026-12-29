@@ -1,3 +1,13 @@
+import os
+from dotenv import load_dotenv
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import PromptTemplate
+from langchain_core.runnables import RunnablePassthrough
+from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
+from langchain_postgres import PGVector
+
+load_dotenv()
+
 PROMPT_TEMPLATE = """
 CONTEXTO:
 {contexto}
@@ -25,5 +35,32 @@ PERGUNTA DO USUÁRIO:
 RESPONDA A "PERGUNTA DO USUÁRIO"
 """
 
-def search_prompt(question=None):
-    pass
+def search_prompt():
+    for name in ("GOOGLE_API_KEY", "GOOGLE_EMBEDDING_MODEL", "GOOGLE_LLM_MODEL", "DATABASE_URL", "PG_VECTOR_COLLECTION_NAME"):
+        if not os.getenv(name):
+            print(f"Variável de ambiente {name} não definida.")
+            return None
+
+    try:
+        store = PGVector(
+            embeddings=GoogleGenerativeAIEmbeddings(model=os.environ["GOOGLE_EMBEDDING_MODEL"], transport="rest"),
+            collection_name=os.environ["PG_VECTOR_COLLECTION_NAME"],
+            connection=os.environ["DATABASE_URL"],
+            use_jsonb=True,
+        )
+        llm = ChatGoogleGenerativeAI(model=os.environ["GOOGLE_LLM_MODEL"], temperature=0)
+    except Exception as error:
+        print(f"Erro de inicialização: {error}")
+        return None
+
+    def search_context(question):
+        # Vetoriza a pergunta e busca os 10 chunks mais relevantes.
+        results = store.similarity_search_with_score(question, k=10)
+        return "\n\n".join(document.page_content for document, _ in results)
+
+    return (
+        {"contexto": search_context, "pergunta": RunnablePassthrough()}
+        | PromptTemplate.from_template(PROMPT_TEMPLATE)
+        | llm
+        | StrOutputParser()
+    )
